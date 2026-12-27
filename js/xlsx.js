@@ -1,4 +1,5 @@
 // Kleine lezer en schrijver voor Excel-bestanden (.xlsx).
+import { tr } from './taal.js';
 import { zipSync, unzipSync, strToU8, strFromU8 } from './fflate.js';
 
 const xml = u8 => new DOMParser().parseFromString(strFromU8(u8), 'application/xml');
@@ -21,7 +22,7 @@ const RID = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships
 export function leesXlsx(buffer) {
   let zip;
   try { zip = unzipSync(new Uint8Array(buffer)); } catch { zip = {}; }
-  if (!zip['xl/workbook.xml']) throw new Error('This is not an Excel file (.xlsx).');
+  if (!zip['xl/workbook.xml']) throw new Error(tr`This is not an Excel file (.xlsx).`);
   const wbRel = relaties(zip, 'xl/workbook.xml');
   const gedeeld = zip['xl/sharedStrings.xml'] ? el(xml(zip['xl/sharedStrings.xml']), 'si').map(tekstVan) : [];
   return el(xml(zip['xl/workbook.xml']), 'sheet').flatMap(s => {

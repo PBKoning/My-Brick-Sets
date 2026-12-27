@@ -1,5 +1,7 @@
 // Gegevens van Rebrickable. De sleutel gaat als parameter mee; zo is er geen
 // extra CORS-voorverzoek nodig. Verzoeken gaan één voor één, hooguit 1 per 1,1 s.
+import { tr } from './taal.js';
+
 const BASIS = 'https://rebrickable.com/api/v3/lego/';
 const PAUZE = 1100;
 let rij = Promise.resolve(), laatste = 0;
@@ -12,22 +14,22 @@ async function vraag(url, poging = 0) {
   laatste = Date.now();
   let r;
   try { r = await fetch(url); } catch {
-    throw new ApiFout(navigator.onLine === false ? 'You are offline.' : 'Rebrickable can’t be reached. Try again later.', 'netwerk');
+    throw new ApiFout(navigator.onLine === false ? tr`You are offline.` : tr`Rebrickable can’t be reached. Try again later.`, 'netwerk');
   }
   if (r.status === 429 && poging < 3) {
     const t = await r.json().catch(() => ({}));
     const s = Number(/(\d+) second/.exec(t.detail || '')?.[1]) || 5 * (poging + 1);
-    if (s > 90) throw new ApiFout(`Rebrickable asks to wait ${s} seconds. Try again after that.`, 429);
+    if (s > 90) throw new ApiFout(tr`Rebrickable asks to wait ${s} seconds. Try again after that.`, 429);
     await wacht(s * 1000 + 500);
     return vraag(url, poging + 1);
   }
-  if (r.status === 401 || r.status === 403) throw new ApiFout('Rebrickable does not accept your key. Check it under Settings.', 'sleutel');
-  if (r.status === 404) throw new ApiFout('Not found at Rebrickable.', 404);
-  if (!r.ok) throw new ApiFout(`Rebrickable returned an error (${r.status}). Try again later.`, r.status);
+  if (r.status === 401 || r.status === 403) throw new ApiFout(tr`Rebrickable does not accept your key. Check it under Settings.`, 'sleutel');
+  if (r.status === 404) throw new ApiFout(tr`Not found at Rebrickable.`, 404);
+  if (!r.ok) throw new ApiFout(tr`Rebrickable returned an error (${r.status}). Try again later.`, r.status);
   return r.json();
 }
 function api(sleutel, pad, params = {}) {
-  if (!sleutel) return Promise.reject(new ApiFout('Enter your Rebrickable key under Settings first.', 'sleutel'));
+  if (!sleutel) return Promise.reject(new ApiFout(tr`Enter your Rebrickable key under Settings first.`, 'sleutel'));
   const u = new URL(pad, BASIS);
   for (const [k, v] of Object.entries({ ...params, key: sleutel })) u.searchParams.set(k, v);
   return rij = rij.catch(() => {}).then(() => vraag(u));
