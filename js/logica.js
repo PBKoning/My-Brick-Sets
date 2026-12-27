@@ -1,4 +1,6 @@
 // Regels van de app, zonder scherm of opslag, zodat ze los te testen zijn.
+import { tr, huidigeTaal, landinstelling } from './taal.js';
+
 export const VAN = 1975, TOT = 1985;
 export const STATEN = { goed: 'Good', redelijk: 'Fair', slecht: 'Poor', ontbreekt: 'Missing', nvt: 'N/A', onbekend: 'Unknown' };
 export const nieuwId = () => crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -47,9 +49,9 @@ export function beurslijst(sets) {
 const tekst = (a, b) => String(a || '\uffff').localeCompare(String(b || '\uffff'), 'nl', { numeric: true });
 export const SORTERINGEN = {
   nummer: { label: 'Set number', groep: r => `${r.set.num} ${r.set.naam}`, cmp: (a, b) => vergelijkNummer(a.set.num, b.set.num) },
-  jaar: { label: 'Year', groep: r => r.set.jaar || 'Year unknown', cmp: (a, b) => (a.set.jaar || 9999) - (b.set.jaar || 9999) },
-  kleur: { label: 'Colour', stukjes: true, groep: r => r.m?.kleur || 'No colour', cmp: (a, b) => tekst(a.m?.kleur, b.m?.kleur) },
-  soort: { label: 'Part type', stukjes: true, groep: r => r.m?.categorie || 'Other', cmp: (a, b) => tekst(a.m?.categorie, b.m?.categorie) },
+  jaar: { label: 'Year', groep: r => r.set.jaar || tr`Year unknown`, cmp: (a, b) => (a.set.jaar || 9999) - (b.set.jaar || 9999) },
+  kleur: { label: 'Colour', stukjes: true, groep: r => r.m?.kleur || tr`No colour`, cmp: (a, b) => tekst(a.m?.kleur, b.m?.kleur) },
+  soort: { label: 'Part type', stukjes: true, groep: r => r.m?.categorie || tr`Other`, cmp: (a, b) => tekst(a.m?.categorie, b.m?.categorie) },
   naam: { label: 'Name', groep: () => null, cmp: (a, b) => tekst(a.m?.naam || a.set.naam, b.m?.naam || b.set.naam) },
 };
 export function sorteer(rijen, op) {
@@ -59,8 +61,8 @@ export function sorteer(rijen, op) {
 
 // Alleen echte bouwsets tellen mee. Afgeleid van themanaam, setnaam en aantal stukjes;
 // per thema en per set kan de gebruiker dit in de app omzetten.
-const GEEN_BOUWTHEMA = /\b(books?|gear|service packs?|supplement\w*|spare|accessor\w*|key ?chains?|watch\w*|clothing|storage|value packs?|product collection|bulk|stickers?|catalogs?|promotional|video games?|games)\b/i;
-const GEEN_BOUWNAAM = /\b(ideas? book|building ideas|catalog(ue)?|base ?plates?|road ?plates?|brick separator|storage (box|case|bag)|spare parts?|accessor(y|ies)|supplementa(l|ry)|service pack|stickers?|key ?chain|poster)\b/i;
+const GEEN_BOUWTHEMA = /\b(books?|gear|service packs?|supplement\w*|spare|accessor\w*|key ?chains?|watch\w*|clothing|storage|value packs?|product collection|bulk|stickers?|catalogs?|rattles|video games?|games)\b/i;
+const GEEN_BOUWNAAM = /\b(ideas? book|building ideas|catalog(ue)?|base ?plates?|road ?plates?|brick separator|battery box|building plates?|base bricks|rails|curved tracks|crossing, (gray|electric)|cross ?roads plates|point motor|windup motor|spare parts?|accessor(y|ies)|supplementa(l|ry)|service pack|stickers?|key ?chain|poster)\b|^points$|^([\d.]+v )?(basic )?motor( set)?$/i;
 export function themaPad(themas, id) {
   const delen = [];
   for (let t = themas[id], i = 0; t && i < 6; t = themas[t.parent], i++) delen.unshift(t.naam);
@@ -88,7 +90,7 @@ export function percentages(catalogus, sets, themas, themaKeuze) {
   const totaal = lijst.reduce((s, j) => ({ bezit: s.bezit + j.bezit, totaal: s.totaal + j.totaal }), { bezit: 0, totaal: 0 });
   return { jaren: lijst, totaal };
 }
-export const procent = ({ bezit, totaal }) => totaal ? (bezit / totaal * 100).toLocaleString('en-GB', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + '%' : '–';
+export const procent = ({ bezit, totaal }) => totaal ? (bezit / totaal * 100).toLocaleString(landinstelling(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + '%' : '–';
 
 // Excel -> sets. Kolommen worden op naam herkend.
 // De app is Engels, maar bestanden met Nederlandse kolommen en waarden werken ook.
@@ -140,7 +142,7 @@ export function leesTabellen(tabbladen) {
 }
 
 // Richtprijzen zijn per setnummer bewaard, zodat ze ook gelden voor sets die je nog niet hebt.
-export const euro = n => new Intl.NumberFormat('en-IE', { style: 'currency', currency: 'EUR' }).format(n);
+export const euro = n => new Intl.NumberFormat(landinstelling(), { style: 'currency', currency: 'EUR' }).format(n);
 export const leesPrijs = t => {
   const s = String(t ?? '').trim().replace(',', '.');
   return /^\d+(\.\d{1,2})?$/.test(s) ? Number(s) : null;
@@ -153,16 +155,16 @@ export function prijsTotaal(nums, prijzen) {
 export function exportTabellen(sets, prijzen = {}) {
   const op = [...sets].sort((a, b) => (a.jaar || 9999) - (b.jaar || 9999) || vergelijkNummer(a.num, b.num));
   const ENGELS = Object.fromEntries(Object.entries(WAARDEN).map(([en, nl]) => [nl, en]));
-  const st = s => s === 'nvt' ? 'n/a' : ENGELS[s] || '';
-  const bezit = [['Year', 'Number', 'Set', 'Instructions', 'Box', 'Name', 'Notes', 'Link', 'Guide price (EUR)', 'Price date']];
+  const st = s => huidigeTaal() === 'nl' ? (s === 'nvt' ? '-' : s === 'onbekend' ? '' : s) : s === 'nvt' ? 'n/a' : ENGELS[s] || '';
+  const bezit = [['Year', 'Number', 'Set', 'Instructions', 'Box', 'Name', 'Notes', 'Link', 'Guide price (EUR)', 'Price date'].map(k => tr(k))];
   for (const s of op) bezit.push([s.jaar, s.num, st(s.compleet), st(s.instructie), st(s.doos), s.naam, s.opmerking, s.link, prijzen[s.num]?.bedrag, prijzen[s.num]?.datum]);
-  const zoek = [['Wanted', 'Set number', 'Set name', 'Year', 'Part', 'Part number', 'Colour', 'Type', 'Quantity', 'Reason', 'Note', 'Found']];
+  const zoek = [['Wanted', 'Set number', 'Set name', 'Year', 'Part', 'Part number', 'Colour', 'Type', 'Quantity', 'Reason', 'Note', 'Found'].map(k => tr(k))];
   const b = beurslijst(op);
   for (const r of [...b.stukjes, ...b.instructies, ...b.dozen]) {
     const s = r.set, m = r.m;
-    if (m) zoek.push(['part', s.num, s.naam, s.jaar, m.naam, m.stukNum || '', m.kleur || '', m.categorie || '', m.aantal, m.reden === 'versleten' ? 'worn' : 'missing', m.notitie || '', r.gevonden ? 'yes' : '']);
-    else if (r.soort === 'notitie') zoek.push(['parts still to pick', s.num, s.naam, s.jaar, '', '', '', '', null, '', s.opmerking, '']);
-    else zoek.push([r.soort === 'Doos' ? 'box' : 'instructions', s.num, s.naam, s.jaar, '', '', '', '', null, r.reden === 'ontbreekt' ? 'missing' : 'better copy wanted', '', r.gevonden ? 'yes' : '']);
+    if (m) zoek.push([tr`part`, s.num, s.naam, s.jaar, m.naam, m.stukNum || '', m.kleur || '', m.categorie || '', m.aantal, m.reden === 'versleten' ? tr`worn` : tr`missing`, m.notitie || '', r.gevonden ? tr`yes` : '']);
+    else if (r.soort === 'notitie') zoek.push([tr`parts still to pick`, s.num, s.naam, s.jaar, '', '', '', '', null, '', s.opmerking, '']);
+    else zoek.push([r.soort === 'Doos' ? tr`box` : tr`instructions`, s.num, s.naam, s.jaar, '', '', '', '', null, r.reden === 'ontbreekt' ? tr`missing` : tr`better copy wanted`, '', r.gevonden ? tr`yes` : '']);
   }
-  return [{ naam: 'My sets', rijen: bezit }, { naam: 'Fair list', rijen: zoek }];
+  return [{ naam: tr`My sets`, rijen: bezit }, { naam: tr`Fair list`, rijen: zoek }];
 }

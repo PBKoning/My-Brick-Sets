@@ -1,11 +1,11 @@
 // Zorgt dat de app zonder internet werkt. Verhoog VERSIE bij elke nieuwe uitgave, ook in js/app.js.
-const VERSIE = '1.0';
+const VERSIE = '1.1';
 const APP = `my-brick-sets-app-${VERSIE}`;
 const VAST = 'my-brick-sets-photos';          // foto's van je sets en van gezochte stukjes
 const TIJDELIJK = 'my-brick-sets-viewed';   // laatst bekeken foto's
 const MAX_TIJDELIJK = 300;
 const BESTANDEN = ['./', 'index.html', 'stijl.css', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png',
-  'js/app.js', 'js/db.js', 'js/logica.js', 'js/xlsx.js', 'js/backup.js', 'js/rebrickable.js', 'js/fflate.js'];
+  'js/app.js', 'js/db.js', 'js/logica.js', 'js/taal.js', 'js/xlsx.js', 'js/backup.js', 'js/rebrickable.js', 'js/fflate.js'];
 
 self.addEventListener('install', e => e.waitUntil(
   caches.open(APP).then(c => c.addAll(BESTANDEN.map(b => new Request(b, { cache: 'reload' }))))));
