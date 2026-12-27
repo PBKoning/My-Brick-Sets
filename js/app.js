@@ -5,7 +5,7 @@ import { tr, zetTaal, huidigeTaal, landinstelling } from './taal.js';
 import { leesXlsx, maakXlsx } from './xlsx.js';
 import { maakBackup, leesBackup, zetTerug, schrijfInMap } from './backup.js';
 
-const VERSIE = '1.1'; // gelijk houden met sw.js
+const VERSIE = '1.2'; // gelijk houden met sw.js
 
 /* ---------- hulpjes ---------- */
 class Veilig { constructor(s) { this.s = s; } toString() { return this.s; } }
@@ -73,6 +73,10 @@ async function gewijzigd() {
 
 /* ---------- automatische back-up naar een map ---------- */
 const kanMap = 'showDirectoryPicker' in window;
+// Chrome op Android bewaart de toestemming voor een map niet: na het sluiten van de app is die weg.
+// Daarom vraagt het beginscherm er pas om als de laatste back-up in de map een week oud is.
+const isAndroid = /Android/.test(navigator.userAgent);
+const MAP_WACHT = 7 * 864e5;
 let mapTimer, mapBezig = false;
 function planMapBackup(na = 10000) {
   if (!inst('backupMap')) return;
@@ -97,9 +101,11 @@ async function mapBackup() {
   mapBezig = false;
   if (S.mapFout !== oudeStaat && !$('#dialoog').open && !['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) await teken();
 }
-function mapMelding() {
+function mapMelding(begin) {
   if (!inst('backupMap') || !S.mapFout) return '';
-  return h`<div class="info"><span>${S.mapFout === 'toestemming' ? tr`Chrome needs your permission again to save backups in your folder.` : tr`The last automatic backup failed. Check that the folder still exists and has space.`}</span><div><button class="knop" data-actie="mapHerstel">${S.mapFout === 'toestemming' ? tr`Allow` : tr`Try again`}</button></div></div>`;
+  const rustig = begin && S.mapFout === 'toestemming';
+  if (rustig && Date.now() - Math.max(inst('mapOp') || 0, inst('mapLater') || 0) < MAP_WACHT) return '';
+  return h`<div class="info"><span>${S.mapFout === 'toestemming' ? tr`Chrome needs your permission again to save backups in your folder.` : tr`The last automatic backup failed. Check that the folder still exists and has space.`}</span><div><button class="knop" data-actie="mapHerstel">${S.mapFout === 'toestemming' ? tr`Allow` : tr`Try again`}</button>${rustig && h` <button class="knop" data-actie="mapLater">${tr`Not now`}</button>`}</div></div>`;
 }
 async function bewaarSet(...sets) {
   await db.bewaar('sets', ...sets);
@@ -197,7 +203,7 @@ function voortgang() {
   return h`<div class="info" id="voortgang"><span>${tr`Getting details: ${o.klaar} of ${o.totaal} sets. Keep the app open.`}</span><progress max="${o.totaal}" value="${o.klaar}"></progress><div><button class="knop" data-actie="stopOphalen">${tr`Stop`}</button></div></div>`;
 }
 function backupHerinnering() {
-  if (inst('backupMap')) return mapMelding();
+  if (inst('backupMap')) return mapMelding(true);
   const op = inst('backupOp');
   if (!S.sets.length || !inst('gewijzigd') || (op && Date.now() - op < 14 * 864e5)) return '';
   return h`<div class="info"><span>${op ? tr`Your last backup is from ${datum(op)}.` : tr`You have no backup yet.`} ${tr`Your collection is stored only on this device.`}</span><div><button class="knop" data-actie="backup">${tr`Make backup`}</button></div></div>`;
@@ -373,7 +379,7 @@ function schermMeer() {
   return h`${kop(tr`Settings`, { rechts: h`<button class="knop" data-actie="taal" lang="${huidigeTaal() === 'nl' ? 'en' : 'nl'}">${huidigeTaal() === 'nl' ? 'English' : 'Nederlands'}</button>` })}${voortgang()}${mapMelding()}
   <section class="vlak"><h2>${tr`Backup`}</h2><p>${inst('backupOp') ? tr`Last backup: ${datum(inst('backupOp'))}.` : tr`You have not made a backup yet.`} ${tr`The file holds everything, including your own photos. You can also use it to move your collection to another device.`}</p><div class="knoppen"><button class="knop hoofd" data-actie="backup">${tr`Make backup`}</button><button class="knop" data-actie="kiesBestand" data-doel="backup">${tr`Restore backup`}</button></div></section>
   <section class="vlak"><h2>${tr`Automatic backup to a folder`}</h2>${!kanMap ? h`<p>${tr`This browser can’t save to a folder. Use Chrome 132 or newer on Android, or Chrome or Edge on a computer.`}</p>`
-    : inst('backupMap') ? h`<p>${tr`Folder:`} <strong>${inst('backupMap').name}</strong>. ${inst('mapOp') ? tr`Last saved ${new Date(inst('mapOp')).toLocaleString(landinstelling(), { dateStyle: 'medium', timeStyle: 'short' })}.` : tr`Nothing saved yet.`} ${tr`The app saves a backup shortly after each change, one file per day, and keeps the last 10.`}</p><div class="knoppen"><button class="knop" data-actie="kiesMap">${tr`Choose another folder`}</button><button class="knop" data-actie="stopMap">${tr`Turn off`}</button></div>`
+    : inst('backupMap') ? h`<p>${tr`Folder:`} <strong>${inst('backupMap').name}</strong>. ${inst('mapOp') ? tr`Last saved ${new Date(inst('mapOp')).toLocaleString(landinstelling(), { dateStyle: 'medium', timeStyle: 'short' })}.` : tr`Nothing saved yet.`} ${tr`The app saves a backup shortly after each change, one file per day, and keeps the last 10.`}</p>${isAndroid && h`<p>${tr`Chrome on Android forgets the permission for the folder when you close the app. New changes then wait until you tap Allow. The start screen asks for it once the last backup in the folder is a week old.`}</p>`}<div class="knoppen"><button class="knop" data-actie="kiesMap">${tr`Choose another folder`}</button><button class="knop" data-actie="stopMap">${tr`Turn off`}</button></div>`
     : h`<p>${tr`Choose a folder and the app saves a backup there after each change. Handy if Syncthing or another app syncs that folder.`}</p><div class="knoppen"><button class="knop hoofd" data-actie="kiesMap">${tr`Choose folder`}</button></div>`}</section>
   <section class="vlak"><h2>Excel</h2><p>${tr`Sets you already have are skipped when importing.`}</p><div class="knoppen"><button class="knop" data-actie="kiesBestand" data-doel="excel">${tr`Import Excel`}</button><button class="knop" data-actie="excelUit">${tr`Export to Excel`}</button></div></section>
   <section class="vlak"><h2>${tr`Details and photos from Rebrickable`}</h2><p>${tr`Create a free account at`} <a href="https://rebrickable.com/api/" target="_blank" rel="noopener">rebrickable.com/api</a> ${tr`and request an API key there. The key stays on this device and is not included in the backup.`}</p>
@@ -575,7 +581,7 @@ const acties = {
   async kiesMap() {
     let map;
     try { map = await window.showDirectoryPicker({ id: 'backup', mode: 'readwrite' }); } catch (e) { if (e.name === 'AbortError') return; throw e; }
-    if (!inst('apparaat')) await zetInst('apparaat', `${/Android/.test(navigator.userAgent) ? 'phone' : 'computer'}-${Math.random().toString(36).slice(2, 6).padEnd(4, '0')}`);
+    if (!inst('apparaat')) await zetInst('apparaat', `${isAndroid ? 'phone' : 'computer'}-${Math.random().toString(36).slice(2, 6).padEnd(4, '0')}`);
     await zetInst('backupMap', map);
     await zetInst('gewijzigd', true);
     await mapBackup();
@@ -589,6 +595,7 @@ const acties = {
     await teken();
     if (!S.mapFout) meld(tr`Backup saved.`);
   },
+  async mapLater() { await zetInst('mapLater', Date.now()); await teken(); },
   async stopMap() { clearTimeout(mapTimer); await zetInst('backupMap', null); S.mapFout = null; await teken(); },
   // Terug via de geschiedenis als dat kan, anders naar het bovenliggende scherm.
   terug: ({ naar }) => { if (history.state?.binnen) history.back(); else location.replace(naar); },

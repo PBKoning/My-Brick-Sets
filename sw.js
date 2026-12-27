@@ -1,5 +1,5 @@
 // Zorgt dat de app zonder internet werkt. Verhoog VERSIE bij elke nieuwe uitgave, ook in js/app.js.
-const VERSIE = '1.1';
+const VERSIE = '1.2';
 const APP = `my-brick-sets-app-${VERSIE}`;
 const VAST = 'my-brick-sets-photos';          // foto's van je sets en van gezochte stukjes
 const TIJDELIJK = 'my-brick-sets-viewed';   // laatst bekeken foto's
