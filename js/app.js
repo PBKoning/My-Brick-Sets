@@ -5,7 +5,7 @@ import { tr, zetTaal, huidigeTaal, landinstelling } from './taal.js';
 import { leesXlsx, maakXlsx } from './xlsx.js';
 import { maakBackup, leesBackup, zetTerug, schrijfInMap } from './backup.js';
 
-const VERSIE = '1.2'; // gelijk houden met sw.js
+const VERSIE = '1.3'; // gelijk houden met sw.js
 
 /* ---------- hulpjes ---------- */
 class Veilig { constructor(s) { this.s = s; } toString() { return this.s; } }
@@ -32,7 +32,7 @@ const ICOON = {
 const S = { sets: [], catalogus: [], inst: {}, fotoUrl: new Map(), metLijst: new Set(), ophalen: null };
 const F = { // filters, blijven staan zolang de app open is
   sets: { zoek: '', toon: 'alle', op: 'jaar' },
-  beurs: { zoek: '', op: 'nummer', reden: 'alle', klaar: true },
+  beurs: { zoek: '', op: 'nummer', opStuk: 'soort', reden: 'alle', klaar: true },
   alles: { zoek: '', jaar: L.VAN, toon: 'alle' },
   stukjes: { zoek: '', kleur: '' },
 };
@@ -63,7 +63,9 @@ async function laad() {
   pasTaalToe();
 }
 function pasTaalToe() { zetTaal(inst('taal')); document.documentElement.lang = huidigeTaal(); $('#nav').setAttribute('aria-label', tr`Main menu`); }
-const vindSet = id => S.sets.find(s => s.id === id);
+const losseSet = () => L.losseSet(inst('los'));
+const metLos = () => [...S.sets, losseSet()];
+const vindSet = id => id === L.LOS ? losseSet() : S.sets.find(s => s.id === id);
 let wijziging = 0; // telt mee tijdens het schrijven van een back-up
 async function gewijzigd() {
   wijziging++;
@@ -108,7 +110,9 @@ function mapMelding(begin) {
   return h`<div class="info"><span>${S.mapFout === 'toestemming' ? tr`Chrome needs your permission again to save backups in your folder.` : tr`The last automatic backup failed. Check that the folder still exists and has space.`}</span><div><button class="knop" data-actie="mapHerstel">${S.mapFout === 'toestemming' ? tr`Allow` : tr`Try again`}</button>${rustig && h` <button class="knop" data-actie="mapLater">${tr`Not now`}</button>`}</div></div>`;
 }
 async function bewaarSet(...sets) {
-  await db.bewaar('sets', ...sets);
+  const los = sets.find(s => s.los);
+  if (los) { await zetInst('los', los.mist); sets = sets.filter(s => !s.los); }
+  if (sets.length) await db.bewaar('sets', ...sets);
   for (const s of sets) { const i = S.sets.findIndex(x => x.id === s.id); i < 0 ? S.sets.push(s) : S.sets[i] = s; }
   await gewijzigd();
   onthoudFotos(sets);
@@ -240,7 +244,7 @@ const mistRij = (set, m) => h`<li><button class="rij ${m.gevonden && 'gevonden'}
 
 function schermSet(id) {
   const s = vindSet(id);
-  if (!s) return h`${kop(tr`Set not found`, { terug: '#/sets' })}<div class="leeg"><p>${tr`This set is no longer in your collection.`}</p></div>`;
+  if (!s || s.los) return h`${kop(tr`Set not found`, { terug: '#/sets' })}<div class="leeg"><p>${tr`This set is no longer in your collection.`}</p></div>`;
   const pad = L.themaPad(themas(), s.themaId);
   const n = encodeURIComponent(s.num);
   const lijstKlaar = S.metLijst.has(s.num);
@@ -280,7 +284,7 @@ function lijstStukjes() {
 }
 async function schermStukjes(id) {
   const s = vindSet(id);
-  if (!s) return schermSet(id);
+  if (!s || s.los) return schermSet(id);
   huidigeLijst = await db.haal('lijsten', s.num);
   const boven = kop(tr`Parts of ${s.num}`, { terug: `#/set/${id}` });
   if (!huidigeLijst?.stukjes.length) return h`${boven}<div class="leeg"><h2>${huidigeLijst ? tr`Rebrickable has no parts list for this set` : tr`The parts list is not downloaded yet`}</h2><p>${huidigeLijst ? tr`Enter the parts you want by hand, with a photo if you like.` : tr`Get it from Rebrickable, or enter a part by hand.`}</p>${!huidigeLijst && h`<button class="knop hoofd" data-actie="haalSet" data-set="${id}">${tr`Get details`}</button>`}<button class="knop" data-actie="nieuwStuk" data-set="${id}">${tr`Enter by hand`}</button></div>`;
@@ -290,6 +294,7 @@ async function schermStukjes(id) {
 }
 
 /* ---------- scherm: beurslijst ---------- */
+const alleenStukjes = () => beursTab() === 'stukjes' && inst('beursStand') === 'stukjes';
 const TABS = [['stukjes', 'Parts'], ['instructies', 'Instructions (tab)'], ['dozen', 'Boxes']];
 const beursTab = () => TABS.some(t => t[0] === route()[1]) ? route()[1] : 'stukjes';
 function beursRij(r, op) {
@@ -298,37 +303,48 @@ function beursRij(r, op) {
   if (r.soort === 'notitie') return h`<li><a class="rij" href="#/set/${s.id}">${foto(s)}<span><span class="naam">${s.opmerking || tr`Incomplete, parts not picked yet`}</span><br>${vanSet}<span class="chips"><span class="chip beter">${tr`Parts still to pick`}</span></span></span><span></span></a></li>`;
   const vink = h`<label class="vink"><input type="checkbox" id="v-${m?.id || r.soort + s.id}" data-gevonden="${s.id}" data-wat="${m?.id || r.soort}" ${r.gevonden && 'checked'} aria-label="${tr`Found: ${m?.naam || `${tr(SOORT[r.soort])} ${s.num}`}`}"></label>`;
   if (!m) return h`<li class="rij ${r.gevonden && 'gevonden'}">${foto(s)}<a href="#/set/${s.id}" style="color:inherit;text-decoration:none"><span class="naam">${s.naam}</span><br><span class="stil num">${s.num}${s.jaar && ` · ${s.jaar}`}</span><span class="chips"><span class="chip ${r.reden === 'ontbreekt' ? 'mist' : 'beter'}">${r.reden === 'ontbreekt' ? tr`Missing` : tr`Better copy wanted`}</span></span></a>${vink}</li>`;
+  return stukRij(r, vink, op !== 'nummer' && !s.los && h`<br><a href="#/set/${s.id}" style="text-decoration:none">${vanSet}</a>`, m.reden === 'versleten' && h`<span class="chips"><span class="chip beter">${tr`Replaces worn part`}</span></span>`);
+}
+function stukRij({ set: s, m, gevonden }, vink, vanSet, chips) {
   const bl = m.stukNum && `https://www.bricklink.com/v2/catalog/catalogitem.page?P=${encodeURIComponent(m.blNum || m.stukNum)}${m.blKleur != null ? `#T=C&C=${encodeURIComponent(m.blKleur)}` : ''}`;
-  return h`<li class="rij ${r.gevonden && 'gevonden'}">${foto(m)}<span><span class="naam">${m.aantal}× ${m.naam}</span><br><span class="stil">${kleurvak(m)}${m.stukNum && h` · ${bl ? h`<a href="${bl}" target="_blank" rel="noopener">${m.stukNum}</a>` : ''}`}</span>${op !== 'nummer' && h`<br><a href="#/set/${s.id}" style="text-decoration:none">${vanSet}</a>`}${m.notitie && h`<br><span class="stil">${m.notitie}</span>`}${m.reden === 'versleten' && h`<span class="chips"><span class="chip beter">${tr`Replaces worn part`}</span></span>`}</span>${vink}</li>`;
+  return h`<li class="rij ${gevonden && 'gevonden'}">${foto(m)}<span><span class="naam">${m.aantal}× ${m.naam}</span><br><span class="stil">${kleurvak(m)}${m.stukNum && h`${m.kleur && ' · '}<a href="${bl}" target="_blank" rel="noopener">${m.stukNum}</a>`}</span>${vanSet}${m.notitie && h`<br><span class="stil">${m.notitie}</span>`}${chips}${s.los && h`<br><button class="bewerk" data-actie="bewerkStuk" data-set="${s.id}" data-stuk="${m.id}" aria-label="${tr`Edit`}: ${m.naam}">${tr`Edit`}</button>`}</span>${vink}</li>`;
+}
+// Een regel in de lijst met alleen stukjes: zonder nummer, naam of foto van de set.
+function losseRij(r) {
+  const { set: s, m } = r;
+  if (!m) return h`<li><a class="rij tekst" href="#/set/${s.id}"><span><span class="naam">${s.opmerking || tr`Incomplete, parts not picked yet`}</span><span class="chips"><span class="chip beter">${tr`Parts still to pick`}</span></span></span></a></li>`;
+  const vink = h`<label class="vink"><input type="checkbox" id="b-${m.bron || m.id}" ${m.bron ? h`data-bundel="${m.bron}"` : h`data-gevonden="${s.id}" data-wat="${m.id}"`} ${r.gevonden && 'checked'} aria-label="${tr`Found: ${m.naam}`}"></label>`;
+  return stukRij(r, vink, '', !r.gevonden && r.alGevonden > 0 && h`<span class="chips"><span class="chip goed">${tr`${r.alGevonden} of ${m.aantal} already found`}</span></span>`);
 }
 function lijstBeurs() {
-  const f = F.beurs, tab = beursTab();
+  const f = F.beurs, tab = beursTab(), kaal = alleenStukjes();
   let op = f.op;
   if (tab !== 'stukjes' && L.SORTERINGEN[op].stukjes) op = 'nummer';
-  const alle = L.beurslijst(S.sets)[tab];
-  const rijen = L.sorteer(alle.filter(r => (f.klaar || !r.gevonden) && (tab === 'stukjes' || f.reden === 'alle' || r.reden === f.reden)
+  const alle = L.beurslijst(metLos())[tab];
+  const rijen = kaal ? L.sorteerStukjes(L.bundel(alle.filter(r => f.klaar || !r.gevonden)).filter(r => bevat(f.zoek, ...(r.m ? [r.m.naam, r.m.kleur, r.m.stukNum, r.m.categorie, r.m.notitie] : [r.set.opmerking]))), f.opStuk) : L.sorteer(alle.filter(r => (f.klaar || !r.gevonden) && (tab === 'stukjes' || f.reden === 'alle' || r.reden === f.reden)
     && bevat(f.zoek, r.set.num, r.set.naam, r.set.jaar, r.m ? [r.m.naam, r.m.kleur, r.m.stukNum, r.m.categorie, r.m.notitie].join(' ') : r.set.opmerking)), op);
   if (!alle.length) return h`<div class="leeg"><h2>${tr`Nothing to find`}</h2><p>${{ stukjes: tr`Pick the missing parts of a set and they will show up here.`, instructies: tr`All your instructions are fine.`, dozen: tr`All your boxes are fine.` }[tab]}</p></div>`;
   if (!rijen.length) return h`<div class="leeg"><p>${tr`No results with these filters.`}</p></div>`;
   // Per set groeperen heeft alleen zin bij stukjes; bij een doos is de rij zelf al de set.
-  const uit = [], metGroep = tab === 'stukjes' ? op !== 'naam' : op === 'jaar';
+  const uit = [], metGroep = kaal ? ['soort', 'kleur'].includes(f.opStuk) : tab === 'stukjes' ? op !== 'naam' : op === 'jaar';
+  const groep = kaal ? L.STUKSORTERINGEN[f.opStuk].groep : L.SORTERINGEN[op].groep;
   let vorige = null, blok = [];
   const spoel = () => { if (blok.length) uit.push(h`${metGroep && h`<h2 class="groep"><span>${vorige}</span><span class="stil">${blok.length}</span></h2>`}<ul class="lijst">${blok}</ul>`); blok = []; };
   for (const r of rijen) {
-    const g = metGroep ? String(L.SORTERINGEN[op].groep(r)) : '';
+    const g = metGroep ? String(groep(r)) : '';
     if (g !== vorige) { spoel(); vorige = g; }
-    blok.push(beursRij(r, op));
+    blok.push(kaal ? losseRij(r) : beursRij(r, op));
   }
   spoel();
   return uit;
 }
 function schermBeurs() {
-  const b = L.beurslijst(S.sets), tab = beursTab();
+  const b = L.beurslijst(metLos()), tab = beursTab(), kaal = alleenStukjes();
   const gevonden = [...b.stukjes, ...b.instructies, ...b.dozen].filter(r => r.gevonden).length;
-  const sorts = Object.entries(L.SORTERINGEN).filter(([, s]) => tab === 'stukjes' || !s.stukjes).map(([k, s]) => [k, tr(`By ${s.label.toLowerCase()}`)]);
-  return h`${kop(tr`Fair list`)}<div class="tabs">${TABS.map(([k, t]) => h`<a href="#/beurs/${k}" ${tab === k && h`aria-current="page"`}>${tr(t)} (${b[k].filter(r => !r.gevonden).length})</a>`)}</div>
+  const sorts = Object.entries(kaal ? L.STUKSORTERINGEN : L.SORTERINGEN).filter(([, s]) => tab === 'stukjes' || !s.stukjes).map(([k, s]) => [k, tr(`By ${s.label.toLowerCase()}`)]);
+  return h`${kop(tr`Fair list`, { rechts: tab === 'stukjes' && h`<button class="knop" data-actie="nieuwStuk" data-set="${L.LOS}">${tr`Add item`}</button>` })}<div class="tabs">${TABS.map(([k, t]) => h`<a href="#/beurs/${k}" ${tab === k && h`aria-current="page"`}>${tr(t)} (${b[k].filter(r => !r.gevonden).length})</a>`)}</div>
   ${gevonden > 0 && h`<div class="info"><span>${tr`${aantal(gevonden, 'found item', 'found items')} ticked off. Update your collection when you get home.`}</span><div><button class="knop" data-actie="verwerk">${tr`Update collection`}</button></div></div>`}
-  <div class="balk"><div class="zoekrij">${zoekveld('beurs', tr`Search this list`)}${filterKeus('beurs', 'op', tr`Sort`, sorts)}${tab !== 'stukjes' && filterKeus('beurs', 'reden', tr`Show`, [['alle', tr`Everything`], ['ontbreekt', tr`Missing`], ['beter', tr`Better wanted`]])}</div>
+  <div class="balk">${tab === 'stukjes' && h`<div class="wissel" role="group" aria-label="${tr`View`}">${[['set', tr`Per set`], ['stukjes', tr`Parts only`]].map(([k, t]) => h`<button id="stand-${k}" data-actie="beursStand" data-stand="${k}" aria-pressed="${String((k === 'stukjes') === kaal)}">${t}</button>`)}</div>`}<div class="zoekrij">${zoekveld('beurs', tr`Search this list`)}${filterKeus('beurs', kaal ? 'opStuk' : 'op', tr`Sort`, sorts)}${tab !== 'stukjes' && filterKeus('beurs', 'reden', tr`Show`, [['alle', tr`Everything`], ['ontbreekt', tr`Missing`], ['beter', tr`Better wanted`]])}</div>
   <label class="schakel"><input type="checkbox" id="f-klaar" data-filter="beurs.klaar" ${F.beurs.klaar && 'checked'}><span>${tr`Also show what I already found`}</span></label></div><div id="lijst">${lijstBeurs()}</div>`;
 }
 
@@ -473,10 +489,10 @@ async function kiesUitvoering(kandidaten, tekst) {
 /* ---------- formulieren ---------- */
 async function stukFormulier(set, m) {
   const eigen = !m?.bron;
-  const r = await vraag(h`<h2>${m ? m.naam : tr`Add part`}</h2>
+  const r = await vraag(h`<h2>${m ? m.naam : set.los ? tr`Add loose item` : tr`Add part`}</h2>${set.los && h`<p class="stil">${tr`This item does not belong to a set.`}</p>`}
     ${eigen && h`<label class="veld"><span>${tr`What are you looking for?`}</span><input name="naam" required value="${m?.naam || ''}" placeholder="${tr`E.g. sticker for left door`}"></label><label class="veld"><span>${tr`Colour`}</span><input name="kleur" list="kleuren" value="${m?.kleur || ''}"></label><datalist id="kleuren">${Object.values(inst('kleuren') || {}).map(k => h`<option value="${k.naam}">`)}</datalist><label class="veld"><span>${tr`Part number (if you know it)`}</span><input name="stukNum" value="${m?.stukNum || ''}"></label>`}
     <label class="veld"><span>${tr`Quantity`}</span><input name="aantal" type="number" inputmode="numeric" min="1" max="999" required value="${m?.aantal || 1}"></label>
-    <label class="veld"><span>${tr`Reason`}</span><select name="reden">${opties([['ontbreekt', tr`Missing`], ['versleten', tr`Worn or damaged`]], m?.reden)}</select></label>
+    ${!set.los && h`<label class="veld"><span>${tr`Reason`}</span><select name="reden">${opties([['ontbreekt', tr`Missing`], ['versleten', tr`Worn or damaged`]], m?.reden)}</select></label>`}
     <label class="veld"><span>${tr`Note`}</span><input name="notitie" value="${m?.notitie || ''}"></label>
     <label class="veld"><span>${tr`My photo`}</span><input name="foto" type="file" accept="image/*"></label>
     <div class="knoppen">${m && h`<button class="knop gevaar" value="wis" formnovalidate>${tr`Remove`}</button>`}${annuleer()}<button class="knop hoofd" value="ok">${tr`Save`}</button></div>`,
@@ -490,7 +506,7 @@ async function stukFormulier(set, m) {
   }
   const d = k => String(r.d.get(k) ?? '').trim();
   const fotoId = await maakFoto(r.d.get('foto'));
-  const nieuw = { id: L.nieuwId(), bron: null, img: '', categorie: eigen ? tr`Entered by hand` : '', gevonden: false, fotoId: null, ...m, aantal: Math.max(1, parseInt(d('aantal'), 10) || 1), reden: d('reden'), notitie: d('notitie') };
+  const nieuw = { id: L.nieuwId(), bron: null, img: '', categorie: eigen ? tr`Entered by hand` : '', gevonden: false, fotoId: null, ...m, aantal: Math.max(1, parseInt(d('aantal'), 10) || 1), reden: d('reden') || 'ontbreekt', notitie: d('notitie') };
   if (eigen) {
     const k = Object.values(inst('kleuren') || {}).find(x => x.naam.toLowerCase() === d('kleur').toLowerCase());
     Object.assign(nieuw, { naam: d('naam'), kleur: k?.naam || d('kleur'), rgb: k?.rgb || '', blKleur: k?.bl ?? null, stukNum: d('stukNum') });
@@ -564,7 +580,7 @@ async function importExcel(buffer) {
 }
 async function importBackup(buffer) {
   const b = leesBackup(buffer);
-  if (S.sets.length) {
+  if (S.sets.length || losseSet().mist.length) {
     if (!await zeker(tr`Restore backup?`, tr`The backup from ${datum(b.gemaakt)} has ${aantal(b.sets.length, 'set', 'sets')}. It replaces the ${aantal(S.sets.length, 'set', 'sets')} on this device now.`, tr`Replace`, true)) return;
   }
   await zetTerug(b);
@@ -599,6 +615,7 @@ const acties = {
   async stopMap() { clearTimeout(mapTimer); await zetInst('backupMap', null); S.mapFout = null; await teken(); },
   // Terug via de geschiedenis als dat kan, anders naar het bovenliggende scherm.
   terug: ({ naar }) => { if (history.state?.binnen) history.back(); else location.replace(naar); },
+  async beursStand({ stand }) { await zetInst('beursStand', stand); await teken(); },
   nieuweSet: () => setFormulier(null),
   bewerkSet: ({ set }) => setFormulier(vindSet(set)),
   nieuwStuk: ({ set }) => stukFormulier(vindSet(set), null),
@@ -693,10 +710,10 @@ const acties = {
     tekenLijst();
   },
   async verwerk() {
-    const b = L.beurslijst(S.sets), stukjes = b.stukjes.filter(r => r.gevonden), rest = [...b.instructies, ...b.dozen].filter(r => r.gevonden);
-    const compleet = [...new Set(stukjes.map(r => r.set))].filter(s => !s.nogAanwijzen && s.mist.every(m => m.gevonden));
+    const b = L.beurslijst(metLos()), stukjes = b.stukjes.filter(r => r.gevonden), rest = [...b.instructies, ...b.dozen].filter(r => r.gevonden);
+    const compleet = [...new Set(stukjes.map(r => r.set))].filter(s => !s.los && !s.nogAanwijzen && s.mist.every(m => m.gevonden));
     const r = await vraag(h`<h2>${tr`Update your collection`}</h2>
-      ${stukjes.length > 0 && h`<p>${tr`${aantal(stukjes.length, 'part leaves', 'parts leave')} the fair list: ${stukjes.map(x => `${x.m.aantal}× ${x.m.naam} (${x.set.num})`).join(', ')}.`}</p>`}
+      ${stukjes.length > 0 && h`<p>${tr`${aantal(stukjes.length, 'part leaves', 'parts leave')} the fair list: ${stukjes.map(x => `${x.m.aantal}× ${x.m.naam}${x.set.num && ` (${x.set.num})`}`).join(', ')}.`}</p>`}
       ${compleet.map(s => h`<label class="schakel"><input type="checkbox" name="compleet" value="${s.id}" checked><span>${tr`${s.num} ${s.naam} is now complete`}</span></label>`)}
       ${rest.map(x => h`<label class="veld"><span>${tr(`${SOORT[x.soort]} of {} {}`, x.set.num, x.set.naam)}</span><select name="${x.soort}-${x.set.id}">${opties([['goed', tr`Now good`], ['redelijk', tr`Now fair`], ['slecht', tr`Now poor`]], 'goed')}</select></label>`)}
       <div class="knoppen">${annuleer()}<button class="knop hoofd">${tr`Update`}</button></div>`);
@@ -718,7 +735,7 @@ const acties = {
     await teken();
     meld(tr`The backup is in your downloads. Keep a copy somewhere else too, such as your email or cloud storage.`, null, null, 9000);
   },
-  excelUit() { download(maakXlsx(L.exportTabellen(S.sets, prijzen())), `my-brick-sets-${vandaag()}.xlsx`); meld(tr`The Excel file is in your downloads.`); },
+  excelUit() { download(maakXlsx(L.exportTabellen(metLos(), prijzen())), `my-brick-sets-${vandaag()}.xlsx`); meld(tr`The Excel file is in your downloads.`); },
   kiesBestand({ doel }) {
     const i = document.createElement('input');
     i.type = 'file'; i.id = 'bestand'; i.hidden = true;
@@ -783,6 +800,10 @@ document.addEventListener('change', e => veilig(async () => {
   if (d.gevonden) {
     const s = vindSet(d.gevonden);
     await bewaarSet(['Instructie', 'Doos'].includes(d.wat) ? { ...s, ['gevonden' + d.wat]: t.checked } : { ...s, mist: s.mist.map(m => m.id === d.wat ? { ...m, gevonden: t.checked } : m) });
+    await teken();
+  }
+  if (d.bundel) { // hetzelfde stukje in alle sets tegelijk afvinken
+    await bewaarSet(...S.sets.filter(s => s.mist.some(m => m.bron === d.bundel)).map(s => ({ ...s, mist: s.mist.map(m => m.bron === d.bundel ? { ...m, gevonden: t.checked } : m) })));
     await teken();
   }
   if (d.themas) { await zetInst('themaKeuze', { ...themaKeuze(), ...Object.fromEntries(d.themas.split(',').map(id => [id, t.checked])) }); await gewijzigd(); await teken(); }

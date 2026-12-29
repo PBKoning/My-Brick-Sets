@@ -5,7 +5,7 @@ import { tr } from './taal.js';
 import { nieuweSet } from './logica.js';
 
 // Hoort bij dit apparaat en gaat niet mee in de back-up: de Rebrickable-sleutel en de back-upmap.
-const GEHEIM = ['sleutel', 'backupMap', 'apparaat', 'mapOp', 'mapLater', 'backupOp', 'gewijzigd', 'taal'];
+const GEHEIM = ['sleutel', 'backupMap', 'apparaat', 'mapOp', 'mapLater', 'backupOp', 'gewijzigd', 'taal', 'beursStand'];
 
 export async function maakBackup() {
   const [sets, fotos, lijsten, catalogus, instellingen] = await Promise.all(db.TABELLEN.map(db.alles));

@@ -33,6 +33,10 @@ export function gezocht(set, soort) {
   return staat === 'ontbreekt' ? 'ontbreekt' : 'beter';
 }
 
+// Losse items horen bij geen set. Ze gedragen zich als de stukjes van een set zonder nummer.
+export const LOS = 'los';
+export const losseSet = mist => nieuweSet({ id: LOS, los: true, naam: tr`Loose items`, instructie: 'nvt', doos: 'nvt', mist: Array.isArray(mist) ? mist : [], toegevoegd: null });
+
 export function beurslijst(sets) {
   const uit = { stukjes: [], instructies: [], dozen: [] };
   for (const set of sets) {
@@ -47,16 +51,52 @@ export function beurslijst(sets) {
 }
 
 const tekst = (a, b) => String(a || '\uffff').localeCompare(String(b || '\uffff'), 'nl', { numeric: true });
+const vergelijkSet = (a, b) => !!a.los - !!b.los || vergelijkNummer(a.num, b.num);
 export const SORTERINGEN = {
-  nummer: { label: 'Set number', groep: r => `${r.set.num} ${r.set.naam}`, cmp: (a, b) => vergelijkNummer(a.set.num, b.set.num) },
-  jaar: { label: 'Year', groep: r => r.set.jaar || tr`Year unknown`, cmp: (a, b) => (a.set.jaar || 9999) - (b.set.jaar || 9999) },
+  nummer: { label: 'Set number', groep: r => `${r.set.num} ${r.set.naam}`.trim(), cmp: (a, b) => vergelijkSet(a.set, b.set) },
+  jaar: { label: 'Year', groep: r => r.set.los ? r.set.naam : r.set.jaar || tr`Year unknown`, cmp: (a, b) => !!a.set.los - !!b.set.los || (a.set.jaar || 9999) - (b.set.jaar || 9999) },
   kleur: { label: 'Colour', stukjes: true, groep: r => r.m?.kleur || tr`No colour`, cmp: (a, b) => tekst(a.m?.kleur, b.m?.kleur) },
   soort: { label: 'Part type', stukjes: true, groep: r => r.m?.categorie || tr`Other`, cmp: (a, b) => tekst(a.m?.categorie, b.m?.categorie) },
   naam: { label: 'Name', groep: () => null, cmp: (a, b) => tekst(a.m?.naam || a.set.naam, b.m?.naam || b.set.naam) },
 };
 export function sorteer(rijen, op) {
   const s = SORTERINGEN[op] || SORTERINGEN.nummer;
-  return [...rijen].sort((a, b) => s.cmp(a, b) || vergelijkNummer(a.set.num, b.set.num) || tekst(a.m?.naam, b.m?.naam));
+  return [...rijen].sort((a, b) => s.cmp(a, b) || vergelijkSet(a.set, b.set) || tekst(a.m?.naam, b.m?.naam));
+}
+
+// De lijst met alleen stukjes: hetzelfde stukje uit meer sets wordt één regel met het totaal.
+// Zelf ingevoerde stukjes en notities blijven aparte regels.
+export function bundel(rijen) {
+  const uit = [], per = new Map();
+  for (const r of rijen) {
+    const bron = r.m?.bron;
+    let b = bron && per.get(bron);
+    if (!b) {
+      b = { ...r, delen: [] };
+      uit.push(b);
+      if (bron) per.set(bron, b);
+    }
+    b.delen.push(r);
+  }
+  for (const b of uit) {
+    if (!b.m) continue;
+    const som = rs => rs.reduce((n, r) => n + r.m.aantal, 0), klaar = b.delen.filter(r => r.gevonden);
+    b.m = { ...(b.delen.find(r => r.m.fotoId) || b).m, aantal: som(b.delen), notitie: [...new Set(b.delen.map(r => r.m.notitie).filter(Boolean))].join(' · ') };
+    b.gevonden = klaar.length === b.delen.length;
+    b.alGevonden = som(klaar);
+  }
+  return uit;
+}
+const eigen = r => !r.m?.bron;
+export const STUKSORTERINGEN = {
+  soort: { label: 'Part type', groep: r => eigen(r) ? tr`Added by me` : r.m.categorie || tr`Other`, cmp: (a, b) => eigen(a) - eigen(b) || (eigen(a) ? 0 : tekst(a.m.categorie, b.m.categorie)) },
+  kleur: { label: 'Colour', groep: r => r.m?.kleur || tr`No colour`, cmp: (a, b) => tekst(a.m?.kleur, b.m?.kleur) },
+  naam: { label: 'Name', groep: () => null, cmp: () => 0 },
+  stukNum: { label: 'Part number', groep: () => null, cmp: (a, b) => tekst(a.m?.stukNum, b.m?.stukNum) },
+};
+export function sorteerStukjes(rijen, op) {
+  const s = STUKSORTERINGEN[op] || STUKSORTERINGEN.soort;
+  return [...rijen].sort((a, b) => s.cmp(a, b) || !a.m - !b.m || tekst(a.m?.naam || a.set.opmerking, b.m?.naam || b.set.opmerking) || tekst(a.m?.kleur, b.m?.kleur));
 }
 
 // Alleen echte bouwsets tellen mee. Afgeleid van themanaam, setnaam en aantal stukjes;
@@ -153,11 +193,11 @@ export function prijsTotaal(nums, prijzen) {
 }
 
 export function exportTabellen(sets, prijzen = {}) {
-  const op = [...sets].sort((a, b) => (a.jaar || 9999) - (b.jaar || 9999) || vergelijkNummer(a.num, b.num));
+  const op = [...sets].sort((a, b) => (a.jaar || 9999) - (b.jaar || 9999) || vergelijkSet(a, b));
   const ENGELS = Object.fromEntries(Object.entries(WAARDEN).map(([en, nl]) => [nl, en]));
   const st = s => huidigeTaal() === 'nl' ? (s === 'nvt' ? '-' : s === 'onbekend' ? '' : s) : s === 'nvt' ? 'n/a' : ENGELS[s] || '';
   const bezit = [['Year', 'Number', 'Set', 'Instructions', 'Box', 'Name', 'Notes', 'Link', 'Guide price (EUR)', 'Price date'].map(k => tr(k))];
-  for (const s of op) bezit.push([s.jaar, s.num, st(s.compleet), st(s.instructie), st(s.doos), s.naam, s.opmerking, s.link, prijzen[s.num]?.bedrag, prijzen[s.num]?.datum]);
+  for (const s of op) if (!s.los) bezit.push([s.jaar, s.num, st(s.compleet), st(s.instructie), st(s.doos), s.naam, s.opmerking, s.link, prijzen[s.num]?.bedrag, prijzen[s.num]?.datum]);
   const zoek = [['Wanted', 'Set number', 'Set name', 'Year', 'Part', 'Part number', 'Colour', 'Type', 'Quantity', 'Reason', 'Note', 'Found'].map(k => tr(k))];
   const b = beurslijst(op);
   for (const r of [...b.stukjes, ...b.instructies, ...b.dozen]) {
