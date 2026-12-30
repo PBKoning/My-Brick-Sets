@@ -24,7 +24,7 @@ function open() {
 }
 
 // Voert werk uit in één transactie: alles lukt, of niets wordt gewijzigd.
-async function transactie(tabellen, modus, werk) {
+export async function transactie(tabellen, modus, werk) {
   const db = await open();
   return new Promise((ok, fout) => {
     const t = db.transaction(tabellen, modus);
@@ -36,6 +36,7 @@ async function transactie(tabellen, modus, werk) {
 }
 
 export const alles = tabel => transactie([tabel], 'readonly', t => t.objectStore(tabel).getAll());
+export const sleutels = tabel => transactie([tabel], 'readonly', t => t.objectStore(tabel).getAllKeys());
 export const haal = (tabel, sleutel) => transactie([tabel], 'readonly', t => t.objectStore(tabel).get(sleutel));
 export const bewaar = (tabel, ...rijen) => transactie([tabel], 'readwrite', t => { for (const r of rijen) t.objectStore(tabel).put(r); });
 export const wis = (tabel, ...sleutels) => transactie([tabel], 'readwrite', t => { for (const s of sleutels) t.objectStore(tabel).delete(s); });

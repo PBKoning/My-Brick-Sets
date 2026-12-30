@@ -4,8 +4,9 @@ import * as rb from './rebrickable.js';
 import { tr, zetTaal, huidigeTaal, landinstelling } from './taal.js';
 import { leesXlsx, maakXlsx } from './xlsx.js';
 import { maakBackup, leesBackup, zetTerug, schrijfInMap } from './backup.js';
+import { synchroniseer, controleer, leesRepo, gelijk, GEDEELD } from './sync.js';
 
-const VERSIE = '1.3'; // gelijk houden met sw.js
+const VERSIE = '1.4'; // gelijk houden met sw.js
 
 /* ---------- hulpjes ---------- */
 class Veilig { constructor(s) { this.s = s; } toString() { return this.s; } }
@@ -14,6 +15,7 @@ const plat = v => v === null || v === undefined || v === false ? '' : Array.isAr
 const h = (s, ...w) => new Veilig(s.reduce((u, d, i) => u + plat(w[i - 1]) + d));
 const $ = (s, w = document) => w.querySelector(s);
 const vandaag = () => new Date().toLocaleDateString('sv-SE');
+const tijd = d => new Date(d).toLocaleString(landinstelling(), { dateStyle: 'medium', timeStyle: 'short' });
 const datum = d => new Date(d).toLocaleDateString(landinstelling(), { day: 'numeric', month: 'long', year: 'numeric' });
 const aantal = (n, een, meer) => `${n} ${tr(n === 1 ? een : meer)}`;
 const bevat = (zoek, ...velden) => { const t = velden.join(' ').toLowerCase(); return zoek.toLowerCase().split(/\s+/).every(w => t.includes(w)); };
@@ -51,14 +53,25 @@ const prijsTekst = num => prijzen()[num] ? h` · ${L.euro(prijzen()[num].bedrag)
 const prijsVeld = (num, extra) => h`<label class="veld"><span>${prijzen()[num] ? tr`Guide price in euros, entered ${datum(prijzen()[num].datum)}` : tr`Guide price in euros`}</span><input id="prijs" name="prijs" inputmode="decimal" autocomplete="off" placeholder="${tr`E.g. 24.50`}" value="${prijzen()[num]?.bedrag ?? ''}" ${extra}></label>`;
 const blSet = (num, tab) => `https://www.bricklink.com/v2/catalog/catalogitem.page?S=${encodeURIComponent(num)}#T=${tab}`;
 const blKnoppen = num => h`<a class="knop" target="_blank" rel="noopener" href="${blSet(num, 'S')}">${tr`For sale on BrickLink`}</a><a class="knop" target="_blank" rel="noopener" href="${blSet(num, 'P')}">${tr`BrickLink price guide`}</a>`;
-async function zetInst(sleutel, waarde) { await db.bewaar('instellingen', { sleutel, waarde }); S.inst[sleutel] = waarde; }
+async function zetInst(sleutel, waarde) {
+  await db.bewaar('instellingen', { sleutel, waarde });
+  S.inst[sleutel] = waarde;
+  mutatie++;
+  if (GEDEELD.has(sleutel)) meldWijziging();
+}
 
+let mutatie = 0; // telt elke wijziging in S, zodat laad() geen oude stand terugzet
 async function laad() {
-  const [sets, fotos, lijsten, catalogus, instellingen] = await Promise.all(db.TABELLEN.map(db.alles));
-  for (const u of S.fotoUrl.values()) URL.revokeObjectURL(u);
+  let bij, sets, fotos, lijsten, catalogus, instellingen;
+  do {
+    bij = mutatie;
+    [sets, fotos, lijsten, catalogus, instellingen] = await Promise.all(db.TABELLEN.map(db.alles));
+  } while (bij !== mutatie);
+  const oud = S.fotoUrl;
   S.sets = sets; S.catalogus = catalogus;
   S.metLijst = new Set(lijsten.map(l => l.num));
-  S.fotoUrl = new Map(fotos.map(f => [f.id, URL.createObjectURL(f.blob)]));
+  S.fotoUrl = new Map(fotos.map(f => [f.id, oud.get(f.id) || URL.createObjectURL(f.blob)]));
+  for (const [id, u] of oud) if (!S.fotoUrl.has(id)) URL.revokeObjectURL(u);
   S.inst = Object.fromEntries(instellingen.map(i => [i.sleutel, i.waarde]));
   pasTaalToe();
 }
@@ -71,7 +84,75 @@ async function gewijzigd() {
   wijziging++;
   if (!inst('gewijzigd')) await zetInst('gewijzigd', true);
   planMapBackup();
+  meldWijziging();
 }
+
+/* ---------- synchroniseren met andere apparaten ---------- */
+const syncAan = () => !!inst('githubToken');
+const kanaal = 'BroadcastChannel' in window ? new BroadcastChannel('my-brick-sets') : null; // andere tabbladen
+let syncTimer, syncVuil = true, syncBezig = false, syncNiet = 0;
+function meldWijziging() {
+  syncVuil = true;
+  kanaal?.postMessage('gewijzigd');
+  planSync();
+}
+function planSync(na = 4000) {
+  if (!syncAan()) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(sync, na);
+}
+// Haalt op en verstuurt. Fouten komen in S.syncFout; zonder internet gebeurt er niets en volgt later een nieuwe poging.
+async function sync(opdracht = {}) {
+  if (!syncAan() || (!opdracht.wachten && Date.now() < syncNiet)) return;
+  if (syncBezig && !opdracht.wachten) return planSync();
+  clearTimeout(syncTimer);
+  syncBezig = true;
+  const vuil = syncVuil, oud = S.syncFout?.code;
+  syncVuil = false;
+  try {
+    const r = await synchroniseer({ vuil, toestel: isAndroid ? 'phone' : 'computer', ...opdracht });
+    if (!r) { syncVuil ||= vuil; if (vuil) planSync(); return; }
+    S.syncFout = null;
+    S.inst.syncOp = Date.now();
+    if (r.meer) { syncVuil = true; planSync(70000); }
+    if (r.gewijzigd) {
+      await laad();
+      kanaal?.postMessage('gewijzigd');
+      wijziging++;
+      if (!inst('gewijzigd')) await zetInst('gewijzigd', true);
+      planMapBackup();
+      onthoudFotos(S.sets);
+      vulAan();
+    }
+    if (r.gewijzigd || oud) tekenRustig();
+  } catch (e) {
+    syncVuil ||= vuil;
+    if (!e.code) console.error(e);
+    S.syncFout = e.code ? e : { code: 'fout', message: e.message };
+    if (e.code === 'wacht') syncNiet = Date.now() + 120000;
+    if (oud !== S.syncFout.code) tekenRustig();
+  } finally { syncBezig = false; toonSyncStand(); }
+}
+if (kanaal) kanaal.onmessage = async () => { syncVuil = true; await laad(); tekenRustig(); };
+const syncTekst = () => S.syncFout ? S.syncFout.message : inst('syncOp') ? tr`Last synced ${tijd(inst('syncOp'))}.` : tr`Not synced yet.`;
+function toonSyncStand() { const p = $('#syncstand'); if (p) p.textContent = syncTekst(); }
+function syncMelding() {
+  if (!syncAan() || !S.syncFout || ['netwerk', 'wacht', 'fout'].includes(S.syncFout.code)) return '';
+  return h`<div class="info"><span>${S.syncFout.message}</span><div>${S.syncFout.code === 'keuze' ? h`<button class="knop" data-actie="syncKies">${tr`Choose`}</button>` : h`<a class="knop" href="#/meer">${tr`Go to Settings`}</a>`}</div></div>`;
+}
+// Tekent opnieuw na een wijziging van buitenaf, maar nooit terwijl je iets invult.
+let tekenLater = false;
+function tekenRustig() {
+  const a = document.activeElement;
+  if (route()[0] === 'meer' && [...document.querySelectorAll('#app input')].some(i => i.value !== i.defaultValue)) return toonSyncStand();
+  if (a?.dataset?.filter?.endsWith('.zoek') && $('#lijst') && !$('#dialoog').open) return tekenLijst();
+  if ($('#dialoog').open || a?.tagName === 'TEXTAREA' || (a?.tagName === 'INPUT' && !['checkbox', 'radio'].includes(a.type))) { tekenLater = true; return; }
+  tekenLater = false;
+  teken();
+}
+const haalTekenenIn = () => { if (tekenLater) setTimeout(() => { if (tekenLater) tekenRustig(); }, 300); };
+document.addEventListener('focusout', haalTekenenIn);
+$('#dialoog').addEventListener('close', haalTekenenIn);
 
 /* ---------- automatische back-up naar een map ---------- */
 const kanMap = 'showDirectoryPicker' in window;
@@ -110,10 +191,14 @@ function mapMelding(begin) {
   return h`<div class="info"><span>${S.mapFout === 'toestemming' ? tr`Chrome needs your permission again to save backups in your folder.` : tr`The last automatic backup failed. Check that the folder still exists and has space.`}</span><div><button class="knop" data-actie="mapHerstel">${S.mapFout === 'toestemming' ? tr`Allow` : tr`Try again`}</button>${rustig && h` <button class="knop" data-actie="mapLater">${tr`Not now`}</button>`}</div></div>`;
 }
 async function bewaarSet(...sets) {
+  sets = sets.filter(s => s.id); // zonder id: intussen op een ander apparaat verwijderd
   const los = sets.find(s => s.los);
   if (los) { await zetInst('los', los.mist); sets = sets.filter(s => !s.los); }
+  const nu = new Date().toISOString();
+  sets = sets.map(s => gelijk(s, vindSet(s.id)) ? s : { ...s, bijgewerkt: nu }); // bij tegenstrijdige wijzigingen telt de laatste
   if (sets.length) await db.bewaar('sets', ...sets);
   for (const s of sets) { const i = S.sets.findIndex(x => x.id === s.id); i < 0 ? S.sets.push(s) : S.sets[i] = s; }
+  mutatie++;
   await gewijzigd();
   onthoudFotos(sets);
 }
@@ -173,6 +258,7 @@ async function maakFoto(bestand) {
   const id = L.nieuwId();
   await db.bewaar('fotos', { id, blob });
   S.fotoUrl.set(id, URL.createObjectURL(blob));
+  mutatie++;
   return id;
 }
 async function wisFotos(...ids) {
@@ -180,6 +266,7 @@ async function wisFotos(...ids) {
   if (!ids.length) return;
   await db.wis('fotos', ...ids);
   for (const i of ids) { URL.revokeObjectURL(S.fotoUrl.get(i)); S.fotoUrl.delete(i); }
+  mutatie++;
 }
 const foto = (x, groot) => {
   const src = S.fotoUrl.get(x?.fotoId) || x?.img;
@@ -208,6 +295,7 @@ function voortgang() {
 }
 function backupHerinnering() {
   if (inst('backupMap')) return mapMelding(true);
+  if (syncAan() && inst('syncOp')) return '';
   const op = inst('backupOp');
   if (!S.sets.length || !inst('gewijzigd') || (op && Date.now() - op < 14 * 864e5)) return '';
   return h`<div class="info"><span>${op ? tr`Your last backup is from ${datum(op)}.` : tr`You have no backup yet.`} ${tr`Your collection is stored only on this device.`}</span><div><button class="knop" data-actie="backup">${tr`Make backup`}</button></div></div>`;
@@ -224,9 +312,9 @@ function lijstSets() {
 }
 function schermSets() {
   if (!S.sets.length) return h`${kop('My Brick Sets', { rechts: h`<button class="knop" data-actie="taal" lang="${huidigeTaal() === 'nl' ? 'en' : 'nl'}">${huidigeTaal() === 'nl' ? 'English' : 'Nederlands'}</button>` })}<div class="leeg"><h2>${tr`Start with your Excel file`}</h2><p>${tr`The app imports your sets, the condition of instructions and boxes, and your notes. Everything stays on this device.`}</p>
-    <button class="knop hoofd" data-actie="kiesBestand" data-doel="excel">${tr`Import Excel`}</button><button class="knop" data-actie="kiesBestand" data-doel="backup">${tr`Restore backup`}</button><button class="knop" data-actie="nieuweSet">${tr`Add a set yourself`}</button></div>`;
+    <button class="knop hoofd" data-actie="kiesBestand" data-doel="excel">${tr`Import Excel`}</button><button class="knop" data-actie="kiesBestand" data-doel="backup">${tr`Restore backup`}</button><a class="knop" href="#/meer">${tr`Sync with another device`}</a><button class="knop" data-actie="nieuweSet">${tr`Add a set yourself`}</button></div>`;
   const waarde = L.prijsTotaal(S.sets.map(s => s.num), prijzen());
-  return h`${kop(`My Brick Sets (${S.sets.length})`, { rechts: h`<button class="knop" data-actie="nieuweSet">${tr`Add set`}</button>` })}${backupHerinnering()}${voortgang()}
+  return h`${kop(`My Brick Sets (${S.sets.length})`, { rechts: h`<button class="knop" data-actie="nieuweSet">${tr`Add set`}</button>` })}${syncMelding()}${backupHerinnering()}${voortgang()}
     <div class="balk"><div class="zoekrij">${zoekveld('sets', tr`Search by number or name`)}
     ${filterKeus('sets', 'toon', tr`Show`, [['alle', tr`All sets`], ['incompleet', tr`Incomplete`], ['instructie', tr`Instructions wanted`], ['doos', tr`Box wanted`], ['klaar', tr`Nothing wanted`]])}
     ${filterKeus('sets', 'op', tr`Sort`, [['jaar', tr`By year`], ['nummer', tr`By number`], ['naam', tr`By name`], ['prijs', tr`By guide price`]])}</div>${waarde.met > 0 && h`<p class="stil">${tr`Guide value ${L.euro(waarde.som)}, based on ${waarde.met} of ${aantal(waarde.van, 'set', 'sets')}`}</p>`}</div><div id="lijst">${lijstSets()}</div>`;
@@ -253,7 +341,7 @@ function schermSet(id) {
   <div class="knoppen"><a class="knop" target="_blank" rel="noopener" href="${s.link || `https://brickset.com/sets/${n}`}">${!s.link || /brickset/.test(s.link) ? 'Brickset' : tr`Link`}</a>
   <button class="knop" data-actie="haalSet" data-set="${s.id}">${lijstKlaar ? tr`Refresh details` : tr`Get details`}</button></div></div></div>
   ${s.nietGevonden && h`<div class="info"><span>${tr`Rebrickable needs the exact number of this set, such as 615-1 or 615-2. Choose Get details to find it.`}</span></div>`}
-  <section class="vlak">${keuze(s, 'compleet', tr`Parts`, [['compleet', tr`Complete`], ['incompleet', tr`Incomplete`], ['onbekend', tr`Unknown`]])}
+  <div class="vlakken"><section class="vlak">${keuze(s, 'compleet', tr`Parts`, [['compleet', tr`Complete`], ['incompleet', tr`Incomplete`], ['onbekend', tr`Unknown`]])}
     ${s.nogAanwijzen && h`<div class="info" style="margin:0 -16px"><span>${tr`Parts still to pick`}${s.opmerking && h`: “${s.opmerking}”`}. ${tr`This line stays on the fair list until you are done.`}</span><div><button class="knop" data-actie="aangewezen" data-set="${s.id}">${tr`All parts are picked`}</button></div></div>`}
     ${s.mist.length > 0 && h`<ul class="lijst" style="margin:0 -16px;border-top:1px solid var(--lijn)">${s.mist.map(m => mistRij(s, m))}</ul>`}
     <div class="knoppen"><a class="knop hoofd" href="#/set/${s.id}/stukjes">${tr`Pick parts`}</a><button class="knop" data-actie="nieuwStuk" data-set="${s.id}">${tr`Enter by hand`}</button></div></section>
@@ -261,7 +349,7 @@ function schermSet(id) {
   <section class="vlak">${keuze(s, 'doos', tr`Box`, STAAT_KEUZE())}${zoekSchakel(s, 'Doos')}</section>
   <section class="vlak"><h2>${tr`Price`}</h2>${prijsVeld(s.num, h`data-prijs="${s.num}"`)}<div class="knoppen">${blKnoppen(s.num)}</div></section>
   <section class="vlak"><label class="veld"><span>${tr`Notes`}</span><textarea id="opm" data-opmerking="${s.id}">${s.opmerking}</textarea></label>
-    <div class="knoppen"><label class="knop">${s.fotoId ? tr`Replace my photo` : tr`Add my photo`}<input type="file" accept="image/*" hidden data-setfoto="${s.id}"></label>${s.fotoId && h`<button class="knop" data-actie="wisSetFoto" data-set="${s.id}">${tr`Remove my photo`}</button>`}<button class="knop gevaar" data-actie="wisSet" data-set="${s.id}">${tr`Delete set`}</button></div></section>`;
+    <div class="knoppen"><label class="knop">${s.fotoId ? tr`Replace my photo` : tr`Add my photo`}<input type="file" accept="image/*" hidden data-setfoto="${s.id}"></label>${s.fotoId && h`<button class="knop" data-actie="wisSetFoto" data-set="${s.id}">${tr`Remove my photo`}</button>`}<button class="knop gevaar" data-actie="wisSet" data-set="${s.id}">${tr`Delete set`}</button></div></section></div>`;
 }
 
 /* ---------- scherm: stukjes aanwijzen ---------- */
@@ -389,20 +477,38 @@ function schermThemas() {
 }
 
 /* ---------- scherm: meer ---------- */
+const REPO = 'my-brick-sets-data';
+// Op github.io is de accountnaam het eerste deel van het adres.
+const standaardRepo = () => { const m = /^([\w-]+)\.github\.io$/.exec(location.hostname); return m ? `${m[1]}/${REPO}` : ''; };
+function syncVlak() {
+  const link = (url, tekst) => h`<a href="${url}" target="_blank" rel="noopener">${tekst}</a>`;
+  if (syncAan()) return h`<section class="vlak"><h2>${tr`Sync between devices`}</h2><p>${tr`Your collection is kept in`} ${link(`https://github.com/${inst('githubRepo')}`, inst('githubRepo'))}. ${tr`Changes are sent within seconds. Without internet you can carry on, the app catches up later.`}</p><p id="syncstand" role="status">${syncTekst()}</p>
+    ${['token', 'toegang'].includes(S.syncFout?.code) && h`<label class="veld"><span>${tr`New access key`}</span><input id="ghtoken" type="password" autocomplete="off"></label>`}
+    <div class="knoppen">${['token', 'toegang'].includes(S.syncFout?.code) ? h`<button class="knop hoofd" data-actie="syncStart">${tr`Save key`}</button>` : S.syncFout?.code === 'keuze' ? h`<button class="knop hoofd" data-actie="syncKies">${tr`Choose`}</button>` : h`<button class="knop hoofd" data-actie="syncNu">${tr`Sync now`}</button>`}<button class="knop" data-actie="syncStop">${tr`Turn off`}</button></div></section>`;
+  return h`<section class="vlak"><h2>${tr`Sync between devices`}</h2><p>${tr`Use the same collection on your phone and your laptop. It is kept in a private repository on your own GitHub account.`}</p>
+    <ol class="stappen"><li>${link(`https://github.com/new?name=${REPO}&visibility=private`, tr`Create the private repository`)}. ${tr`You do this only once.`}</li>
+    <li>${link(`https://github.com/settings/personal-access-tokens/new?name=My+Brick+Sets&description=Sync+my+collection&expires_in=366&contents=write`, tr`Create an access key`)}. ${tr`Under Repository access choose “Only select repositories” and pick that repository.`}</li>
+    <li>${tr`Paste the key here. Start with the device that has your collection.`}</li></ol>
+    <label class="veld"><span>${tr`Repository`}</span><input id="ghrepo" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="name/${REPO}" value="${inst('githubRepo') || standaardRepo()}"></label>
+    <label class="veld"><span>${tr`Access key`}</span><input id="ghtoken" type="password" autocomplete="off"></label>
+    <p class="stil">${tr`The access key stays on this device and is only sent to GitHub.`}</p>
+    <div class="knoppen"><button class="knop hoofd" data-actie="syncStart">${tr`Turn on`}</button></div></section>`;
+}
 function schermMeer() {
   const zonder = S.sets.filter(s => !S.metLijst.has(s.num) && !s.nietGevonden).length;
   const mis = S.sets.filter(s => s.nietGevonden);
   return h`${kop(tr`Settings`, { rechts: h`<button class="knop" data-actie="taal" lang="${huidigeTaal() === 'nl' ? 'en' : 'nl'}">${huidigeTaal() === 'nl' ? 'English' : 'Nederlands'}</button>` })}${voortgang()}${mapMelding()}
+  <div class="vlakken">${syncVlak()}
   <section class="vlak"><h2>${tr`Backup`}</h2><p>${inst('backupOp') ? tr`Last backup: ${datum(inst('backupOp'))}.` : tr`You have not made a backup yet.`} ${tr`The file holds everything, including your own photos. You can also use it to move your collection to another device.`}</p><div class="knoppen"><button class="knop hoofd" data-actie="backup">${tr`Make backup`}</button><button class="knop" data-actie="kiesBestand" data-doel="backup">${tr`Restore backup`}</button></div></section>
   <section class="vlak"><h2>${tr`Automatic backup to a folder`}</h2>${!kanMap ? h`<p>${tr`This browser can’t save to a folder. Use Chrome 132 or newer on Android, or Chrome or Edge on a computer.`}</p>`
     : inst('backupMap') ? h`<p>${tr`Folder:`} <strong>${inst('backupMap').name}</strong>. ${inst('mapOp') ? tr`Last saved ${new Date(inst('mapOp')).toLocaleString(landinstelling(), { dateStyle: 'medium', timeStyle: 'short' })}.` : tr`Nothing saved yet.`} ${tr`The app saves a backup shortly after each change, one file per day, and keeps the last 10.`}</p>${isAndroid && h`<p>${tr`Chrome on Android forgets the permission for the folder when you close the app. New changes then wait until you tap Allow. The start screen asks for it once the last backup in the folder is a week old.`}</p>`}<div class="knoppen"><button class="knop" data-actie="kiesMap">${tr`Choose another folder`}</button><button class="knop" data-actie="stopMap">${tr`Turn off`}</button></div>`
     : h`<p>${tr`Choose a folder and the app saves a backup there after each change. Handy if Syncthing or another app syncs that folder.`}</p><div class="knoppen"><button class="knop hoofd" data-actie="kiesMap">${tr`Choose folder`}</button></div>`}</section>
   <section class="vlak"><h2>Excel</h2><p>${tr`Sets you already have are skipped when importing.`}</p><div class="knoppen"><button class="knop" data-actie="kiesBestand" data-doel="excel">${tr`Import Excel`}</button><button class="knop" data-actie="excelUit">${tr`Export to Excel`}</button></div></section>
-  <section class="vlak"><h2>${tr`Details and photos from Rebrickable`}</h2><p>${tr`Create a free account at`} <a href="https://rebrickable.com/api/" target="_blank" rel="noopener">rebrickable.com/api</a> ${tr`and request an API key there. The key stays on this device and is not included in the backup.`}</p>
+  <section class="vlak"><h2>${tr`Details and photos from Rebrickable`}</h2><p>${tr`Create a free account at`} <a href="https://rebrickable.com/api/" target="_blank" rel="noopener">rebrickable.com/api</a> ${syncAan() ? tr`and request an API key there. The key goes along to your other devices through your private repository. It is not included in the backup.` : tr`and request an API key there. The key stays on this device and is not included in the backup.`}</p>
     <label class="veld"><span>${tr`API key`}</span><input id="sleutel" type="password" autocomplete="off" value="${inst('sleutel') || ''}"></label>
     <div class="knoppen"><button class="knop" data-actie="sleutel">${tr`Save key`}</button><button class="knop hoofd" data-actie="haalAlles" ${(!zonder || S.ophalen) && 'disabled'}>${zonder ? tr`Get details for ${aantal(zonder, 'set', 'sets')}` : tr`All sets are up to date`}</button></div>
     ${mis.length > 0 && h`<p>${tr`Check the number of:`} ${mis.map((s, i) => h`${i > 0 && ', '}<a href="#/set/${s.id}">${s.num}</a>`)}. ${tr`Open the set and choose Get details.`}</p>`}</section>
-  <section class="vlak"><h2>${tr`My Brick Sets, version ${VERSIE}`}</h2><p class="stil">${tr`Set and part data and photos come from`} <a href="https://rebrickable.com" target="_blank" rel="noopener">Rebrickable</a>. ${tr`LEGO® is a trademark of the LEGO Group, which does not sponsor or endorse this app.`}</p></section>`;
+  <section class="vlak"><h2>${tr`My Brick Sets, version ${VERSIE}`}</h2><p class="stil">${tr`Set and part data and photos come from`} <a href="https://rebrickable.com" target="_blank" rel="noopener">Rebrickable</a>. ${tr`LEGO® is a trademark of the LEGO Group, which does not sponsor or endorse this app.`}</p></section></div>`;
 }
 
 /* ---------- navigatie ---------- */
@@ -447,8 +553,8 @@ async function zoekUitvoeringen(num) {
   return (await rb.zoekSets(inst('sleutel'), basis)).filter(c => c.num.startsWith(basis + '-'));
 }
 // Haalt later alsnog op wat zonder internet is toegevoegd.
-const vulAan = () => { if (navigator.onLine && inst('sleutel') && S.metLijst.size && S.sets.some(s => !S.metLijst.has(s.num) && !s.nietGevonden)) haalAlles(); };
-async function haalAlles() {
+const vulAan = () => { if (navigator.onLine && inst('sleutel') && (S.metLijst.size || syncAan()) && S.sets.some(s => !S.metLijst.has(s.num) && !s.nietGevonden)) haalAlles({ stil: true }); };
+async function haalAlles({ stil } = {}) {
   if (S.ophalen) return;
   if (!inst('sleutel')) { meld(tr`Enter your Rebrickable key first.`); return; }
   const ids = S.sets.filter(s => !S.metLijst.has(s.num) && !s.nietGevonden).map(s => s.id);
@@ -477,6 +583,7 @@ async function haalAlles() {
   } catch (e) { fout = e; }
   S.ophalen = null;
   await teken();
+  if (fout && stil && fout.code === 'netwerk') return;
   if (fout) meld(tr`${fout.message} ${o.klaar} of ${o.totaal} sets are done.`, null, null, 9000);
   else if (!o.stop) meld(mis ? tr`Done. ${aantal(mis, 'set needs', 'sets need')} the right number, see Settings.` : tr`Done. All details are in.`, null, null, 8000);
 }
@@ -498,8 +605,9 @@ async function stukFormulier(set, m) {
     <div class="knoppen">${m && h`<button class="knop gevaar" value="wis" formnovalidate>${tr`Remove`}</button>`}${annuleer()}<button class="knop hoofd" value="ok">${tr`Save`}</button></div>`,
   f => { const ok = $('button[value=ok]', f); f.onkeydown = e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); ok.click(); } }; });
   if (!r) return;
-  const s = vindSet(set.id);
+  if (!vindSet(set.id)) return teken();
   if (r.knop === 'wis') {
+    const s = vindSet(set.id);
     await bewaarSet({ ...s, mist: s.mist.filter(x => x.id !== m.id) });
     await wisFotos(m.fotoId);
     return teken();
@@ -512,6 +620,8 @@ async function stukFormulier(set, m) {
     Object.assign(nieuw, { naam: d('naam'), kleur: k?.naam || d('kleur'), rgb: k?.rgb || '', blKleur: k?.bl ?? null, stukNum: d('stukNum') });
   }
   if (fotoId) nieuw.fotoId = fotoId;
+  const s = vindSet(set.id);
+  if (!s) return teken();
   await bewaarSet({ ...s, compleet: 'incompleet', mist: m ? s.mist.map(x => x.id === m.id ? nieuw : x) : [...s.mist, nieuw] });
   if (fotoId && m) await wisFotos(m.fotoId);
   teken();
@@ -570,7 +680,7 @@ async function importExcel(buffer) {
     <div class="knoppen">${annuleer()}<button class="knop hoofd">${tr`Import`}</button></div>`);
   if (!r) return;
   for (const w of twijfel) nieuw.find(s => s.id === w.setId).num = r.d.get(w.setId);
-  if (catNieuw.length) { await db.vervang({ catalogus: catNieuw }); S.catalogus = catNieuw; }
+  if (catNieuw.length) { await db.vervang({ catalogus: catNieuw }); S.catalogus = catNieuw; mutatie++; meldWijziging(); }
   if (nieuw.length) await bewaarSet(...nieuw);
   navigator.storage?.persist?.().catch(() => {});
   await teken();
@@ -581,10 +691,12 @@ async function importExcel(buffer) {
 async function importBackup(buffer) {
   const b = leesBackup(buffer);
   if (S.sets.length || losseSet().mist.length) {
-    if (!await zeker(tr`Restore backup?`, tr`The backup from ${datum(b.gemaakt)} has ${aantal(b.sets.length, 'set', 'sets')}. It replaces the ${aantal(S.sets.length, 'set', 'sets')} on this device now.`, tr`Replace`, true)) return;
+    if (!await zeker(tr`Restore backup?`, `${tr`The backup from ${datum(b.gemaakt)} has ${aantal(b.sets.length, 'set', 'sets')}. It replaces the ${aantal(S.sets.length, 'set', 'sets')} on this device now.`} ${syncAan() ? tr`Your other devices will change too, because syncing is on.` : ''}`, tr`Replace`, true)) return;
   }
   await zetTerug(b);
+  mutatie++;
   await laad();
+  meldWijziging();
   await teken();
   onthoudFotos(S.sets);
   navigator.storage?.persist?.().catch(() => {});
@@ -593,6 +705,42 @@ async function importBackup(buffer) {
 
 /* ---------- acties ---------- */
 const acties = {
+  async syncStart() {
+    const was = inst('githubRepo'), repo = $('#ghrepo') ? leesRepo($('#ghrepo').value) : was, token = $('#ghtoken').value.trim();
+    if (!repo) throw new Error(tr`Enter the repository as name/${REPO}.`);
+    if (!token) throw new Error(tr`Paste your access key first.`);
+    meld(tr`Syncing…`, null, null, 0);
+    const v = await controleer(repo, token);
+    if (repo !== was) { await zetInst('syncBasis', null); await zetInst('syncKop', null); }
+    for (const [k, w] of Object.entries(v)) await zetInst(k, w);
+    navigator.storage?.persist?.().catch(() => {});
+    syncNiet = 0;
+    await acties.syncNu();
+  },
+  async syncNu(d, opdracht) {
+    meld(tr`Syncing…`, null, null, 0);
+    await sync({ wachten: true, ...opdracht });
+    await teken();
+    if (S.syncFout?.code === 'keuze') { $('#melding').innerHTML = ''; return acties.syncKies(); }
+    if (S.syncFout) meld(S.syncFout.message, null, null, 9000);
+    else meld(tr`Synced. This device has ${aantal(S.sets.length, 'set', 'sets')}.`);
+  },
+  async syncKies() {
+    const { hier, online, verschil } = S.syncFout || {};
+    if (S.syncFout?.code !== 'keuze') return;
+    const r = await vraag(h`<h2>${tr`Which collection do you want to keep?`}</h2><p>${tr`This device has ${aantal(hier, 'set', 'sets')}, your online collection has ${aantal(online, 'set', 'sets')}. They differ in ${aantal(verschil, 'place', 'places')}. The one you keep replaces the other on all your devices.`}</p><p>${tr`To be safe, the app first saves a backup of this device in your downloads.`}</p>
+      <div class="knoppen">${annuleer()}<button class="knop" value="hier">${tr`Keep this device`}</button><button class="knop" value="online">${tr`Keep online collection`}</button></div>`);
+    if (!r) return;
+    download(await maakBackup(), `my-brick-sets-backup-${vandaag()}.zip`);
+    await acties.syncNu(null, { voorkeur: r.knop });
+  },
+  async syncStop() {
+    if (!await zeker(tr`Turn off syncing?`, tr`Your collection stays on this device and in your repository, but changes are no longer exchanged.`, tr`Turn off`)) return;
+    clearTimeout(syncTimer);
+    S.syncFout = null;
+    for (const k of ['githubToken', 'syncBasis', 'syncKop', 'syncOp']) await zetInst(k, null);
+    await teken();
+  },
   async taal() { await zetInst('taal', huidigeTaal() === 'nl' ? 'en' : 'nl'); pasTaalToe(); await teken(); },
   async kiesMap() {
     let map;
@@ -626,6 +774,7 @@ const acties = {
     if (!await zeker(tr`Delete set?`, tr`${s.num} ${s.naam} will be removed from your collection, with everything you entered for it.`, tr`Delete`, true)) return;
     await db.wis('sets', set);
     S.sets = S.sets.filter(x => x.id !== set);
+    mutatie++;
     await wisFotos(s.fotoId, ...s.mist.map(m => m.fotoId));
     await gewijzigd();
     location.replace('#/sets');
@@ -720,7 +869,7 @@ const acties = {
     if (!r) return;
     const klaar = new Set(r.d.getAll('compleet')), nieuw = new Map(), weg = [];
     const pas = (id, v) => nieuw.set(id, { ...(nieuw.get(id) || vindSet(id)), ...v });
-    for (const { set, m } of stukjes) { weg.push(m.fotoId); pas(set.id, { mist: (nieuw.get(set.id) || vindSet(set.id)).mist.filter(x => x.id !== m.id) }); }
+    for (const { set, m } of stukjes) { if (!vindSet(set.id)) continue; weg.push(m.fotoId); pas(set.id, { mist: (nieuw.get(set.id) || vindSet(set.id)).mist.filter(x => x.id !== m.id) }); }
     for (const id of klaar) pas(id, { compleet: 'compleet' });
     for (const x of rest) pas(x.set.id, { [x.soort.toLowerCase()]: r.d.get(`${x.soort}-${x.set.id}`), ['zoek' + x.soort]: null, ['gevonden' + x.soort]: false });
     await bewaarSet(...nieuw.values());
@@ -825,8 +974,10 @@ async function start() {
   await teken();
   mapBackup();
   vulAan();
-  addEventListener('online', vulAan);
-  document.addEventListener('visibilitychange', () => { if (document.hidden) mapBackup(); });
+  sync();
+  addEventListener('online', () => { vulAan(); sync(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) mapBackup(); if (!document.hidden || syncVuil) sync(); });
+  setInterval(() => { if (!document.hidden) sync(); }, 60000);
   if (!('serviceWorker' in navigator) || !location.protocol.startsWith('http')) return;
   const had = !!navigator.serviceWorker.controller;
   let herladen = false;
