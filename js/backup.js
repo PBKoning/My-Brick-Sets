@@ -3,9 +3,10 @@ import { zipSync, unzipSync, strToU8, strFromU8 } from './fflate.js';
 import * as db from './db.js';
 import { tr } from './taal.js';
 import { nieuweSet } from './logica.js';
+import { EIGEN } from './sync.js';
 
-// Hoort bij dit apparaat en gaat niet mee in de back-up: de Rebrickable-sleutel en de back-upmap.
-const GEHEIM = ['sleutel', 'backupMap', 'apparaat', 'mapOp', 'mapLater', 'backupOp', 'gewijzigd', 'taal', 'beursStand'];
+// Hoort bij dit apparaat en gaat niet mee in de back-up: de sleutels van Rebrickable en GitHub en de back-upmap.
+const GEHEIM = ['sleutel', 'backupMap', 'apparaat', 'mapOp', 'mapLater', 'backupOp', 'gewijzigd', 'taal', 'beursStand', ...EIGEN];
 
 export async function maakBackup() {
   const [sets, fotos, lijsten, catalogus, instellingen] = await Promise.all(db.TABELLEN.map(db.alles));
